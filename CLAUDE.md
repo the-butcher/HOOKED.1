@@ -19,7 +19,7 @@ Working and in daily use. Setup and usage for other people: README.md
 - States:
   - working: UserPromptSubmit, PostToolUse
   - waiting: Notification, only types that need an answer (not idle_prompt,
-    the reminder a minute after done)
+    the reminder a minute after done), PreToolUse for AskUserQuestion
   - done: Stop
   - any other word of 1 to 12 lowercase letters shows the robot
 - curl uses `-s -m 1`, output to /dev/null and `|| true`, so an offline
