@@ -37,7 +37,7 @@ const uint16_t COLOR_WAITING = 0xFD20;  // orange
 const uint16_t COLOR____DONE = 0x0648;  // green
 const uint16_t COLOR_UNKNOWN = 0x4208;  // dark gray
 const uint16_t COLOR____HELP = 0x18E3;  // near black
-const uint16_t COLOR_BATTERY = 0xBDF7;  // light gray
+const uint16_t COLOR_BATTERY = 0xDEFB;  // light gray
 
 struct button_t {
     uint8_t pin;
