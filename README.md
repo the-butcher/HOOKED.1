@@ -1,0 +1,73 @@
+# Claude Code status display
+
+A tiny desk display that shows what [Claude Code](https://code.claude.com) is doing, so you notice when it needs you.
+
+| Display | Meaning | Claude Code hook |
+|---|---|---|
+| Blue, laptop: `working` | busy with your prompt | `UserPromptSubmit`, `PostToolUse` |
+| Orange, hourglass: `waiting` | needs you, for example for a permission | `Notification` |
+| Green, trophy: `done` | the reply is finished | `Stop` |
+
+It also has a timer for the current turn, a battery indicator and a help screen. The screen dims after 60 seconds without a running turn.
+
+## How it works
+
+Claude Code runs a [hook](https://code.claude.com/docs/en/hooks-guide) on each event. The hook calls `curl`, which sends a single word to the board over your local network:
+
+```
+http://<esp32-ip>/status?s=working
+```
+
+Prompts and code are never sent. If the board is offline, `curl` gives up after one second and Claude Code carries on.
+
+## Hardware
+
+- [Adafruit Feather ESP32-S3 Reverse TFT](https://www.adafruit.com/product/5691), display and battery gauge are built in
+- USB data cable
+- Optional: LiPo battery
+
+## Setup
+
+You need [PlatformIO](https://platformio.org/) and a 2.4 GHz Wi-Fi network.
+
+1. Copy `include/secrets.h.example` to `include/secrets.h` and fill in your Wi-Fi name and password.
+2. Connect the board and flash it:
+
+   ```
+   pio run -t upload
+   ```
+
+   If the port is missing or can't be opened, hold BOOT (D0), tap RESET, release BOOT and try again.
+3. Press D2, next to the `?` on the display, to see the IP address. Reserve it for the board in your router, because the hooks need a fixed address.
+4. Test it:
+
+   ```
+   curl "http://<esp32-ip>/status?s=done"
+   ```
+
+5. Merge the hooks from `examples/settings.json` into your Claude Code user settings, `~/.claude/settings.json`, and replace `<esp32-ip>`. Keep any settings you already have. The commands need a bash shell, on Windows that is Git Bash.
+6. Run `/hooks` in Claude Code to check them.
+
+## Endpoints
+
+| Request | Response |
+|---|---|
+| `GET /status?s=<word>` | Sets the status. Accepts 1 to 12 lowercase letters. Words other than the three above show a robot. |
+| `GET /battery` | Charge, voltage and charging rate |
+
+There is no authentication, so anyone on your network can change the status. Don't expose the board to the internet.
+
+## Customizing
+
+- **Pixel art:** `include/sprites.h` holds each animation frame as a 16x16 text grid, one letter per pixel.
+- **Colors, layout, dimming:** see the constants at the top of `src/main.cpp`.
+
+## Known limits
+
+- With several Claude Code sessions, the last status sent wins. One session can hide that another is waiting.
+- After you approve a permission, the display stays on `waiting` until that tool has finished.
+- If you interrupt Claude, `done` may not be sent, so the display can stay on `working` until your next prompt.
+
+## License
+
+[MIT](LICENSE)
