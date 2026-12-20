@@ -93,7 +93,7 @@ void drawFrame() {
             }
         }
     }
-    display.drawRGBBitmap((display.width() - SPRITE_EXTENT) / 2, SPRITE______Y, spriteCanvas.getBuffer(), SPRITE_EXTENT, SPRITE_EXTENT);
+    display.drawRGBBitmap((display.width() - SPRITE_EXTENT) / 2, SPRITE______Y + animation->offsetY, spriteCanvas.getBuffer(), SPRITE_EXTENT, SPRITE_EXTENT);
     lastFrameMillis = millis();
 }
 

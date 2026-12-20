@@ -30,6 +30,7 @@ struct animation_t {
     uint8_t frameCount;
     uint16_t frameMillis;
     uint16_t firstFrameMillis;
+    uint8_t offsetY;  // display pixels, moves the sprite down
 };
 
 // laptop, code is being typed
@@ -143,7 +144,7 @@ const sprite_t FRAMES_WORKING[] = {
         "kkkkkkkkkkkkkkkk",
     },
 };
-const animation_t ANIMATION_WORKING = { FRAMES_WORKING, sizeof(FRAMES_WORKING) / sizeof(sprite_t), 350, 350 };
+const animation_t ANIMATION_WORKING = { FRAMES_WORKING, sizeof(FRAMES_WORKING) / sizeof(sprite_t), 350, 350, 0 };
 
 // speech bubble, the question mark hops twice
 const sprite_t FRAMES_WAITING[] = {
@@ -220,7 +221,7 @@ const sprite_t FRAMES_WAITING[] = {
         "................",
     },
 };
-const animation_t ANIMATION_WAITING = { FRAMES_WAITING, sizeof(FRAMES_WAITING) / sizeof(sprite_t), 180, 2000 };
+const animation_t ANIMATION_WAITING = { FRAMES_WAITING, sizeof(FRAMES_WAITING) / sizeof(sprite_t), 180, 2000, 0 };
 
 // check mark, a thin shine moves across
 const sprite_t FRAMES____DONE[] = {
@@ -459,7 +460,7 @@ const sprite_t FRAMES____DONE[] = {
         "................",
     },
 };
-const animation_t ANIMATION____DONE = { FRAMES____DONE, sizeof(FRAMES____DONE) / sizeof(sprite_t), 40, 3000 };
+const animation_t ANIMATION____DONE = { FRAMES____DONE, sizeof(FRAMES____DONE) / sizeof(sprite_t), 40, 3000, 0 };
 
 // robot, blinks; for any other state
 const sprite_t FRAMES_UNKNOWN[] = {
@@ -500,4 +501,4 @@ const sprite_t FRAMES_UNKNOWN[] = {
         "..kkkkkkkkkkkk..",
     },
 };
-const animation_t ANIMATION_UNKNOWN = { FRAMES_UNKNOWN, sizeof(FRAMES_UNKNOWN) / sizeof(sprite_t), 150, 2500 };
+const animation_t ANIMATION_UNKNOWN = { FRAMES_UNKNOWN, sizeof(FRAMES_UNKNOWN) / sizeof(sprite_t), 150, 2500, 5 };
