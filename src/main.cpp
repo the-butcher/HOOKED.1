@@ -4,6 +4,8 @@
 #include <SPI.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 
 #include "battery.h"
 #include "secrets.h"
@@ -26,8 +28,10 @@ const uint32_t BATTERY_INTERVAL_MS = 5000;
 const uint8_t BATTERY_LOW_PERCENT = 20;
 
 const uint32_t DIM_DELAY_MS = 60000;  // time without a running turn until the screen dims
+const uint32_t SLEEP_DELAY_MS = 5 * 60000;  // same, until deep sleep
 const uint8_t BRIGHTNESS_FULL = 255;
 const uint8_t BRIGHTNESS__DIM = 20;
+const uint8_t BRIGHTNESS__OFF = 100;  // during the shutdown animation
 
 const uint16_t COLOR_WORKING = 0x0339;  // blue
 const uint16_t COLOR_WAITING = 0xFD20;  // orange
@@ -369,14 +373,76 @@ void stepBattery() {
 }
 
 /**
- * stays bright during a turn, also while waiting for a permission, and as long as the help is shown
+ * never idle during a turn, also not while waiting for a permission, nor as long as the help is shown
  */
+bool isIdleFor(uint32_t duration) {
+    return !isTurnActive && !isHelpVisible && millis() - lastActivityMillis >= duration;
+}
+
 void stepBacklight() {
-    bool isDimmedNow = !isTurnActive && !isHelpVisible && millis() - lastActivityMillis >= DIM_DELAY_MS;
+    bool isDimmedNow = isIdleFor(DIM_DELAY_MS);
     if (isDimmedNow != isDimmed) {
         isDimmed = isDimmedNow;
         analogWrite(TFT_BACKLITE, isDimmed ? BRIGHTNESS__DIM : BRIGHTNESS_FULL);
     }
+}
+
+/**
+ * the picture collapses to a line, then to a dot, like an old tv
+ */
+void drawShutdown() {
+
+    const int16_t centerX = display.width() / 2;
+    const int16_t centerY = display.height() / 2;
+    const uint8_t step = 4;
+    analogWrite(TFT_BACKLITE, BRIGHTNESS__OFF);
+
+    for (int16_t y = 0; y < centerY; y += step) {
+        display.fillRect(0, y, display.width(), step, ST77XX_BLACK);
+        display.fillRect(0, display.height() - y - step, display.width(), step, ST77XX_BLACK);
+        display.fillRect(0, centerY - 1, display.width(), 3, ST77XX_WHITE);
+        delay(12);
+    }
+    display.fillScreen(ST77XX_BLACK);
+    display.fillRect(0, centerY - 1, display.width(), 3, ST77XX_WHITE);
+    for (int16_t x = 0; x < centerX - 2; x += step) {
+        display.fillRect(x, centerY - 1, step, 3, ST77XX_BLACK);
+        display.fillRect(display.width() - x - step, centerY - 1, step, 3, ST77XX_BLACK);
+        display.fillRect(centerX - 2, centerY - 2, 5, 5, ST77XX_WHITE);
+        delay(10);
+    }
+    delay(150);
+
+}
+
+/**
+ * the radio is off in deep sleep, so only the buttons can wake the board, which then starts from setup()
+ */
+void stepSleep() {
+
+    if (!isIdleFor(SLEEP_DELAY_MS)) {
+        return;
+    }
+
+    Serial.println("going to deep sleep");
+    drawShutdown();
+    analogWrite(TFT_BACKLITE, 0);
+    display.enableSleep(true);
+    WiFi.disconnect(true);
+    digitalWrite(TFT_I2C_POWER, LOW);
+
+    // D0 is LOW when pressed, D1 and D2 are HIGH, the pulls need the RTC peripherals to stay on
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+    rtc_gpio_pulldown_dis(GPIO_NUM_0);
+    rtc_gpio_pullup_en(GPIO_NUM_0);
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
+    for (gpio_num_t pin : { GPIO_NUM_1, GPIO_NUM_2 }) {
+        rtc_gpio_pullup_dis(pin);
+        rtc_gpio_pulldown_en(pin);
+    }
+    esp_sleep_enable_ext1_wakeup((1ULL << GPIO_NUM_1) | (1ULL << GPIO_NUM_2), ESP_EXT1_WAKEUP_ANY_HIGH);
+    esp_deep_sleep_start();
+
 }
 
 void stepTimer() {
@@ -402,9 +468,15 @@ void stepAnimation() {
 void setup() {
 
     Serial.begin(115200);
-    delay(2000);  // give the USB serial port time to enumerate
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED) {
+        delay(2000);  // give the USB serial port time to enumerate, not needed when woken by a button
+    }
     Serial.println("hello");
 
+    // hand the wake-up pins back from deep sleep
+    for (gpio_num_t pin : { GPIO_NUM_0, GPIO_NUM_1, GPIO_NUM_2 }) {
+        rtc_gpio_deinit(pin);
+    }
     pinMode(BUTTON_HELP, INPUT_PULLDOWN);
 
     pinMode(TFT_BACKLITE, OUTPUT);
@@ -440,6 +512,7 @@ void loop() {
     stepHelp();
     stepBattery();
     stepBacklight();
+    stepSleep();
     stepTimer();
     stepAnimation();
     delay(2);

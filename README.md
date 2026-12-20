@@ -8,9 +8,9 @@ A tiny desk display that shows what [Claude Code](https://code.claude.com) is do
 |---|---|---|
 | Blue, laptop: `working` | busy with your prompt | `UserPromptSubmit`, `PostToolUse` |
 | Orange, hourglass: `waiting` | needs you, for example for a permission | `Notification` |
-| Green, trophy: `done` | the reply is finished | `Stop` |
+| Green, check mark: `done` | the reply is finished | `Stop` |
 
-It also has a timer for the current turn, a battery indicator and a help screen. The screen dims after 60 seconds without a running turn.
+It also has a timer for the current turn, a battery indicator and a help screen. Without a running turn, the screen dims after 60 seconds and the board goes to deep sleep after 5 minutes. Press D0, D1 or D2 to wake it.
 
 ## How it works
 
@@ -62,10 +62,11 @@ There is no authentication, so anyone on your network can change the status. Don
 ## Customizing
 
 - **Pixel art:** `include/sprites.h` holds each animation frame as a 16x16 text grid, one letter per pixel.
-- **Colors, layout, dimming:** see the constants at the top of `src/main.cpp`.
+- **Colors, layout, dimming, deep sleep:** see the constants at the top of `src/main.cpp`.
 
 ## Known limits
 
+- Wi-Fi is off in deep sleep, so a new prompt does not wake the board. Until you press a button, each hook waits up to one second for it.
 - With several Claude Code sessions, the last status sent wins. One session can hide that another is waiting.
 - After you approve a permission, the display stays on `waiting` until that tool has finished.
 - If you interrupt Claude, `done` may not be sent, so the display can stay on `working` until your next prompt.
