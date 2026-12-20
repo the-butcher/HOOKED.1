@@ -41,7 +41,7 @@ Working and in daily use. Setup and usage for other people: README.md
 - Draw off-screen or overwrite in place, so nothing flickers
 
 ## Rules
-- Wi-Fi credentials go in include/secrets.h, listed in .gitignore
+- Wi-Fi credentials and the OTA password go in include/secrets.h, listed in .gitignore
 - The repo may be published: no IPs, credentials or email addresses in files
 - Send only simple state words, never prompts or code (no authentication)
 - Merge hooks into existing settings, never overwrite them
@@ -49,6 +49,8 @@ Working and in daily use. Setup and usage for other people: README.md
 
 ## Flashing
 - `pio run -t upload`, on this PC pio is in ~/.platformio/penv/Scripts
+- Over Wi-Fi: `pio run -e ota -t upload`, the board must be awake. Uses OTA_PASSWORD
+  from include/secrets.h (scripts/ota_password.py), never print it
 - Do not use `-t nobuild`, the upload then fails
 - In deep sleep the USB port is off, press a button first
 - If the port can't be opened: replug USB, hold BOOT (D0), tap RESET, release BOOT

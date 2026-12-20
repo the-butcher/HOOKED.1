@@ -32,7 +32,7 @@ Prompts and code are never sent. If the board is offline, `curl` gives up after 
 
 You need [PlatformIO](https://platformio.org/) and a 2.4 GHz Wi-Fi network.
 
-1. Copy `include/secrets.h.example` to `include/secrets.h` and fill in your Wi-Fi name and password.
+1. Copy `include/secrets.h.example` to `include/secrets.h` and fill in your Wi-Fi name and password, and choose a password for updates over Wi-Fi.
 2. Connect the board and flash it:
 
    ```
@@ -50,6 +50,19 @@ You need [PlatformIO](https://platformio.org/) and a 2.4 GHz Wi-Fi network.
 5. Merge the hooks from `examples/settings.json` into your Claude Code user settings, `~/.claude/settings.json`, and replace `<esp32-ip>`. Keep any settings you already have. The commands need a bash shell, on Windows that is Git Bash.
 6. Run `/hooks` in Claude Code to check them.
 
+## Updating over Wi-Fi
+
+Once the board has been flashed over USB, later versions can go over Wi-Fi:
+
+```
+pio run -e ota -t upload
+```
+
+- The board must be awake, so press a button first if the screen is off. It shows `updating` with the progress, then restarts.
+- The password is `OTA_PASSWORD` in `include/secrets.h`. To change it, flash over USB. Without that line, updates over Wi-Fi are turned off.
+- If `claude-status.local` is not found, add `--upload-port <esp32-ip>`.
+- Your computer's firewall must let Python accept connections from the board.
+
 ## Endpoints
 
 | Request | Response |
@@ -57,7 +70,7 @@ You need [PlatformIO](https://platformio.org/) and a 2.4 GHz Wi-Fi network.
 | `GET /status?s=<word>` | Sets the status. Accepts 1 to 12 lowercase letters. Words other than the three above show a robot. |
 | `GET /battery` | Charge, voltage and charging rate |
 
-There is no authentication, so anyone on your network can change the status. Don't expose the board to the internet.
+These requests have no authentication, so anyone on your network can change the status. Don't expose the board to the internet.
 
 ## Customizing
 

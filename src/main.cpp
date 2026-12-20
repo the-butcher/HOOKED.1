@@ -1,6 +1,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <SPI.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -14,6 +15,7 @@
 const uint16_t PANEL__WIDTH = 135;  // native panel dimensions, before rotation
 const uint16_t PANEL_HEIGHT = 240;
 const uint8_t STATE_MAX_LENGTH = 12;
+const char* const HOSTNAME = "claude-status";  // .local, same name as upload_port in platformio.ini
 
 const uint8_t SPRITE_SCALE = 5;  // 16x16 -> 80x80 pixels on the display
 const uint8_t SPRITE_EXTENT = SPRITE_SIZE * SPRITE_SCALE;
@@ -123,6 +125,19 @@ void drawTimer() {
     display.setCursor((display.width() - length * 6 * textSize) / 2, TIMER_______Y);
     display.print(text);
 
+}
+
+/**
+ * progress of an update over wifi, in the place of the timer
+ */
+void drawProgress(uint8_t percent) {
+    char text[8];
+    snprintf(text, sizeof(text), "%3u%%", percent);  // fixed length, overwrites the previous one
+    const uint8_t textSize = 2;
+    display.setTextColor(foreground, background);
+    display.setTextSize(textSize);
+    display.setCursor((display.width() - strlen(text) * 6 * textSize) / 2, TIMER_______Y);
+    display.print(text);
 }
 
 /**
@@ -352,11 +367,60 @@ void handleBattery() {
     server.send(200, "text/plain", text);
 }
 
+/**
+ * flashing over wifi, only with a password; the loop stands still during an update, so the board can not fall asleep
+ */
+void setupUpdate() {
+#ifdef OTA_PASSWORD
+    ArduinoOTA.setHostname(HOSTNAME);
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.onStart([]() {
+        isHelpVisible = false;
+        isDimmed = false;
+        analogWrite(TFT_BACKLITE, BRIGHTNESS_FULL);
+        applyState("updating");
+    });
+    ArduinoOTA.onProgress([](unsigned int written, unsigned int total) {
+        static int16_t shownPercent = -1;
+        int16_t percent = total > 0 ? (uint64_t)written * 100 / total : 0;
+        if (percent != shownPercent) {
+            shownPercent = percent;
+            drawProgress(percent);
+        }
+    });
+    ArduinoOTA.onError([](ota_error_t error) {
+        Serial.printf("update failed: %d\n", error);
+        if (state == "updating") {  // not for a wrong password, nothing has started then
+            applyState("ready");
+        }
+    });
+#endif
+}
+
+void startUpdateService() {
+#ifdef OTA_PASSWORD
+    static bool isStarted = false;
+    if (!isStarted) {
+        isStarted = true;
+        ArduinoOTA.begin();
+    }
+#endif
+}
+
+void stepUpdate() {
+#ifdef OTA_PASSWORD
+    ArduinoOTA.handle();  // does nothing before begin()
+#endif
+}
+
 void stepConnection() {
     bool isConnectedNow = WiFi.status() == WL_CONNECTED;
     if (isConnectedNow != isConnected) {
         isConnected = isConnectedNow;
         Serial.println(isConnected ? "wifi connected, ip: " + WiFi.localIP().toString() : String("wifi disconnected"));
+        if (isConnected) {
+            startUpdateService();
+        }
         if (isHelpVisible) {
             drawHelp();
         } else {
@@ -575,6 +639,7 @@ void setup() {
     server.on("/status", HTTP_GET, handleStatus);
     server.on("/battery", HTTP_GET, handleBattery);
     server.begin();
+    setupUpdate();
 
     drawStartup();  // last, so the wifi already connects in the background
 
@@ -584,6 +649,7 @@ void loop() {
 
     stepConnection();
     server.handleClient();
+    stepUpdate();
     stepHelp();
     stepBattery();
     stepBacklight();
