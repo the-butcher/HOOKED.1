@@ -18,7 +18,8 @@ Working and in daily use. Setup and usage for other people: README.md
   examples/settings.json
 - States:
   - working: UserPromptSubmit, PostToolUse
-  - waiting: Notification
+  - waiting: Notification, only types that need an answer (not idle_prompt,
+    the reminder a minute after done)
   - done: Stop
   - any other word of 1 to 12 lowercase letters shows the robot
 - curl uses `-s -m 1`, output to /dev/null and `|| true`, so an offline
@@ -28,7 +29,7 @@ Working and in daily use. Setup and usage for other people: README.md
 - D0 goes to deep sleep right away, after the button is released
 - D2 opens the help (IP, legend, battery), closes after 8 seconds
 - Idle means no running turn and no help shown: dims after 60 seconds, deep
-  sleep after 5 minutes (shutdown animation first), D0, D1 or D2 wakes it
+  sleep after 30 minutes (shutdown animation first), D0, D1 or D2 wakes it
   (startup animation)
 
 ## Code

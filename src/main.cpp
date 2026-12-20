@@ -27,7 +27,7 @@ const uint32_t BATTERY_INTERVAL_MS = 5000;
 const uint8_t BATTERY_LOW_PERCENT = 20;
 
 const uint32_t DIM_DELAY_MS = 60000;  // time without a running turn until the screen dims
-const uint32_t SLEEP_DELAY_MS = 5 * 60000;  // same, until deep sleep
+const uint32_t SLEEP_DELAY_MS = 30 * 60000;  // same, until deep sleep
 const uint8_t BRIGHTNESS_FULL = 255;
 const uint8_t BRIGHTNESS__DIM = 20;
 const uint8_t BRIGHTNESS__OFF = 100;  // during the shutdown animation
