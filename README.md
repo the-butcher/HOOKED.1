@@ -2,6 +2,8 @@
 
 A tiny desk display that shows what [Claude Code](https://code.claude.com) is doing, so you notice when it needs you.
 
+![Status display on an ESP32-S3 Feather board with a battery](docs/display.jpg)
+
 | Display | Meaning | Claude Code hook |
 |---|---|---|
 | Blue, laptop: `working` | busy with your prompt | `UserPromptSubmit`, `PostToolUse` |
@@ -24,7 +26,7 @@ Prompts and code are never sent. If the board is offline, `curl` gives up after 
 
 - [Adafruit Feather ESP32-S3 Reverse TFT](https://www.adafruit.com/product/5691), display and battery gauge are built in
 - USB data cable
-- Optional: LiPo battery
+- Optional: 3.7 V LiPo or Li-ion battery
 
 ## Setup
 
