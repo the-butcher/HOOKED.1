@@ -17,11 +17,10 @@ const uint8_t STATE_MAX_LENGTH = 12;
 
 const uint8_t SPRITE_SCALE = 5;  // 16x16 -> 80x80 pixels on the display
 const uint8_t SPRITE_EXTENT = SPRITE_SIZE * SPRITE_SCALE;
-const uint8_t SPRITE______Y = 3;
-const uint8_t STATE_______Y = 88;
+const uint8_t SPRITE______Y = 26;
+const uint8_t STATE_______Y = 2;
 const uint8_t TIMER_______Y = 116;
 
-const uint8_t BUTTON_HELP = 2;  // D2, pressed = HIGH (unlike D0)
 const uint32_t BUTTON_DEBOUNCE_MS = 50;
 const uint32_t HELP___DURATION_MS = 8000;
 const uint32_t BATTERY_INTERVAL_MS = 5000;
@@ -38,6 +37,16 @@ const uint16_t COLOR_WAITING = 0xFD20;  // orange
 const uint16_t COLOR____DONE = 0x0648;  // green
 const uint16_t COLOR_UNKNOWN = 0x4208;  // dark gray
 const uint16_t COLOR____HELP = 0x18E3;  // near black
+const uint16_t COLOR_BATTERY = 0xBDF7;  // light gray
+
+struct button_t {
+    uint8_t pin;
+    uint8_t pressedLevel;
+    bool wasPressed;  // starts as true, so a button still held from waking the board does not count
+    uint32_t lastChangeMillis;
+};
+button_t buttonSleep = { 0, LOW, true, 0 };   // D0
+button_t button_Help = { 2, HIGH, true, 0 };  // D2
 
 Adafruit_ST7789 display(TFT_CS, TFT_DC, TFT_RST);
 GFXcanvas16 spriteCanvas(SPRITE_EXTENT, SPRITE_EXTENT);
@@ -53,7 +62,7 @@ const animation_t* animation = &ANIMATION_UNKNOWN;
 uint8_t frameIndex = 0;
 uint32_t lastFrameMillis = 0;
 
-// timer, spans a whole turn (working and any waiting in between), back to zero once done
+// timer, counts up through a whole turn (working and any waiting in between), once done it counts down to deep sleep
 bool isTimerVisible = false;
 bool isTimerRunning = false;
 bool isTurnActive = false;
@@ -117,33 +126,45 @@ void drawTimer() {
 }
 
 /**
- * battery symbol with percentage above, a bolt on its left while charging, nothing if there is no reading
+ * battery symbol with percentage above, a bolt next to its plus end while charging, nothing if there is no reading
  */
 void drawBattery() {
 
-    const int16_t x = display.width() - 30;
-    const int16_t y = display.height() - 14;  // top of the symbol
-    display.fillRect(x - 12, y - 10, 42, 24, background);
+    const int16_t x = 4;
+    const int16_t y = display.height() - 18;  // top of the symbol
+    display.fillRect(x, y - 19, 54, 35, background);
     if (!battery.isValid) {
         return;
     }
 
+    uint16_t color = foreground == ST77XX_WHITE ? COLOR_BATTERY : foreground;  // less prominent than the status
     uint8_t percent = battery.shownPercent();
-    display.drawRect(x, y, 24, 12, foreground);
-    display.fillRect(x + 24, y + 4, 2, 4, foreground);
-    display.fillRect(x + 2, y + 2, (percent * 20 + 50) / 100, 8, percent <= BATTERY_LOW_PERCENT ? ST77XX_RED : foreground);
+    display.drawRect(x, y, 34, 16, color);
+    display.drawRect(x + 1, y + 1, 32, 14, color);
+    display.fillRect(x + 34, y + 5, 3, 6, color);
+    display.fillRect(x + 3, y + 3, (percent * 28 + 50) / 100, 10, percent <= BATTERY_LOW_PERCENT ? ST77XX_RED : color);
 
     if (battery.isCharging()) {
-        display.fillTriangle(x - 5, y, x - 10, y + 6, x - 6, y + 6, foreground);
-        display.fillTriangle(x - 8, y + 5, x - 4, y + 5, x - 9, y + 11, foreground);
+        display.fillTriangle(x + 46, y, x + 39, y + 8, x + 45, y + 8, color);
+        display.fillTriangle(x + 42, y + 7, x + 48, y + 7, x + 41, y + 15, color);
     }
 
     String text = String(percent) + "%";
-    display.setTextColor(foreground);
-    display.setTextSize(1);
-    display.setCursor(x + 24 - text.length() * 6, y - 10);
+    display.setTextColor(color);
+    display.setTextSize(2);
+    display.setCursor(x, y - 19);
     display.print(text);
 
+}
+
+/**
+ * power symbol, a circle that is open at the top with a line in the gap
+ */
+void drawPowerSymbol(int16_t centerX, int16_t centerY) {
+    display.drawCircle(centerX, centerY, 6, foreground);
+    display.drawCircle(centerX, centerY, 5, foreground);
+    display.fillRect(centerX - 3, centerY - 7, 7, 5, background);
+    display.fillRect(centerX - 1, centerY - 8, 2, 8, foreground);
 }
 
 void drawMain() {
@@ -157,7 +178,7 @@ void drawMain() {
     }
 
     // default font is 6x8 pixels per character, multiplied by text size
-    const uint8_t textSize = 3;
+    const uint8_t textSize = state.length() <= 7 ? 3 : 2;  // longer words would run into the corners
     display.setTextColor(foreground);
     display.setTextSize(textSize);
     display.setCursor((display.width() - state.length() * 6 * textSize) / 2, STATE_______Y);
@@ -168,11 +189,14 @@ void drawMain() {
     display.setCursor(display.width() - 14, 5);
     display.print("?");
 
+    // same for the sleep button
+    drawPowerSymbol(display.width() - 9, display.height() - 11);
+
     drawBattery();
 
     if (!isConnected) {
         display.setTextSize(1);
-        display.setCursor(4, display.height() - 11);
+        display.setCursor(4, 5);
         display.print("no wifi");
     }
 
@@ -212,12 +236,22 @@ void drawHelp() {
     }
     display.setCursor(8, 67);
     display.print("Shows what Claude Code is doing:");
-    drawHelpLegend(83, COLOR_WORKING, "working on your prompt");
-    drawHelpLegend(99, COLOR_WAITING, "waiting for you");
-    drawHelpLegend(115, COLOR____DONE, "done, reply is ready");
+    drawHelpLegend(81, COLOR_WORKING, "working on your prompt");
+    drawHelpLegend(94, COLOR_WAITING, "waiting for you");
+    drawHelpLegend(107, COLOR____DONE, "done, counts down to sleep");
+    display.setCursor(8, 122);
+    display.print("D0: sleep now, any button wakes");
 
     drawHelpIndicator();
 
+}
+
+uint32_t currentTimerSeconds() {
+    if (isTimerRunning) {
+        return (millis() - timerStartMillis) / 1000;
+    }
+    uint32_t idleMillis = millis() - lastActivityMillis;
+    return idleMillis < SLEEP_DELAY_MS ? (SLEEP_DELAY_MS - idleMillis + 999) / 1000 : 0;
 }
 
 void updateTimer() {
@@ -230,17 +264,16 @@ void updateTimer() {
         // so the timer restarts there and once more when the next turn begins
         if (!isTurnActive) {
             timerStartMillis = millis();
-            timerSeconds = 0;
         }
         isTurnActive = isTurnActive || isWorking;
         isTimerVisible = true;
         isTimerRunning = true;
     } else {
         isTimerVisible = state == "done";
-        timerSeconds = 0;
         isTimerRunning = false;
         isTurnActive = false;
     }
+    timerSeconds = currentTimerSeconds();
 
 }
 
@@ -333,21 +366,25 @@ void stepConnection() {
 }
 
 /**
+ * true once per press
+ */
+bool isNewPress(button_t& button) {
+    bool isPressed = digitalRead(button.pin) == button.pressedLevel;
+    if (isPressed == button.wasPressed || millis() - button.lastChangeMillis < BUTTON_DEBOUNCE_MS) {
+        return false;
+    }
+    button.wasPressed = isPressed;
+    button.lastChangeMillis = millis();
+    lastActivityMillis = millis();
+    return isPressed;
+}
+
+/**
  * the help button toggles the help, which also closes by itself after a few seconds
  */
 void stepHelp() {
 
-    static bool wasPressed = false;
-    static uint32_t lastChangeMillis = 0;
-
-    bool isPressed = digitalRead(BUTTON_HELP) == HIGH;
-    bool isToggled = false;
-    if (isPressed != wasPressed && millis() - lastChangeMillis >= BUTTON_DEBOUNCE_MS) {
-        wasPressed = isPressed;
-        lastChangeMillis = millis();
-        lastActivityMillis = millis();
-        isToggled = isPressed;
-    }
+    bool isToggled = isNewPress(button_Help);
 
     if (isHelpVisible && (isToggled || millis() - helpStartMillis >= HELP___DURATION_MS)) {
         isHelpVisible = false;
@@ -388,6 +425,31 @@ void stepBacklight() {
 }
 
 /**
+ * the shutdown in reverse, a dot grows to a line, which then opens up to the main screen
+ */
+void drawStartup() {
+
+    const int16_t centerX = display.width() / 2;
+    const int16_t centerY = display.height() / 2;
+    const uint8_t step = 4;
+
+    display.fillRect(centerX - 2, centerY - 2, 5, 5, ST77XX_WHITE);
+    delay(150);
+    for (int16_t x = centerX - step; x > -step; x -= step) {
+        display.fillRect(x, centerY - 1, step, 3, ST77XX_WHITE);
+        display.fillRect(display.width() - x - step, centerY - 1, step, 3, ST77XX_WHITE);
+        delay(10);
+    }
+    for (int16_t y = centerY - step; y > -step; y -= step) {
+        display.fillRect(0, y, display.width(), step, background);
+        display.fillRect(0, display.height() - y - step, display.width(), step, background);
+        delay(12);
+    }
+    drawMain();
+
+}
+
+/**
  * the picture collapses to a line, then to a dot, like an old tv
  */
 void drawShutdown() {
@@ -418,11 +480,7 @@ void drawShutdown() {
 /**
  * the radio is off in deep sleep, so only the buttons can wake the board, which then starts from setup()
  */
-void stepSleep() {
-
-    if (!isIdleFor(SLEEP_DELAY_MS)) {
-        return;
-    }
+void goToSleep() {
 
     Serial.println("going to deep sleep");
     drawShutdown();
@@ -430,6 +488,12 @@ void stepSleep() {
     display.enableSleep(true);
     WiFi.disconnect(true);
     digitalWrite(TFT_I2C_POWER, LOW);
+
+    // a button that is still held would wake the board again right away
+    while (digitalRead(0) == LOW || digitalRead(1) == HIGH || digitalRead(2) == HIGH) {
+        delay(10);
+    }
+    delay(BUTTON_DEBOUNCE_MS);
 
     // D0 is LOW when pressed, D1 and D2 are HIGH, the pulls need the RTC peripherals to stay on
     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
@@ -445,9 +509,15 @@ void stepSleep() {
 
 }
 
+void stepSleep() {
+    if (isNewPress(buttonSleep) || isIdleFor(SLEEP_DELAY_MS)) {
+        goToSleep();
+    }
+}
+
 void stepTimer() {
-    if (isTimerRunning) {
-        uint32_t seconds = (millis() - timerStartMillis) / 1000;
+    if (isTimerVisible) {
+        uint32_t seconds = currentTimerSeconds();
         if (seconds != timerSeconds) {
             timerSeconds = seconds;
             if (!isHelpVisible) {
@@ -477,10 +547,12 @@ void setup() {
     for (gpio_num_t pin : { GPIO_NUM_0, GPIO_NUM_1, GPIO_NUM_2 }) {
         rtc_gpio_deinit(pin);
     }
-    pinMode(BUTTON_HELP, INPUT_PULLDOWN);
+    pinMode(0, INPUT_PULLUP);
+    pinMode(1, INPUT_PULLDOWN);
+    pinMode(2, INPUT_PULLDOWN);
 
     pinMode(TFT_BACKLITE, OUTPUT);
-    analogWrite(TFT_BACKLITE, BRIGHTNESS_FULL);
+    analogWrite(TFT_BACKLITE, 0);  // dark until there is something to show
     pinMode(TFT_I2C_POWER, OUTPUT);
     digitalWrite(TFT_I2C_POWER, HIGH);
     delay(10);
@@ -492,7 +564,8 @@ void setup() {
     Wire.begin();  // the gauge shares the power pin of the display
     battery = readBattery();
 
-    drawMain();
+    display.fillScreen(ST77XX_BLACK);
+    analogWrite(TFT_BACKLITE, BRIGHTNESS_FULL);
 
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // keeps response times well below curl's 1s timeout
@@ -502,6 +575,8 @@ void setup() {
     server.on("/status", HTTP_GET, handleStatus);
     server.on("/battery", HTTP_GET, handleBattery);
     server.begin();
+
+    drawStartup();  // last, so the wifi already connects in the background
 
 }
 
