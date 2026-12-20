@@ -10,7 +10,7 @@ A tiny desk display that shows what [Claude Code](https://code.claude.com) is do
 | Orange, speech bubble: `waiting` | needs you, for example for a permission or a multiple-choice question | `Notification`, only the types that need an answer, and `PreToolUse` for `AskUserQuestion` |
 | Green, check mark: `done` | the reply is finished | `Stop` |
 
-It also has a timer for the current turn, a countdown to sleep once it is done, a battery indicator and a help screen. Without a running turn, the screen dims after 60 seconds and the board goes to deep sleep after 30 minutes. Press D0 to send it to sleep right away, and D0, D1 or D2 to wake it.
+It also has a timer for the current turn, a countdown to sleep when no turn is running, a battery indicator and a help screen. Without a running turn, the screen dims after 60 seconds and the board goes to deep sleep after 30 minutes. Press D0 to send it to sleep right away, and D0, D1 or D2 to wake it.
 
 ## How it works
 

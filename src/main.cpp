@@ -64,7 +64,7 @@ const animation_t* animation = &ANIMATION_UNKNOWN;
 uint8_t frameIndex = 0;
 uint32_t lastFrameMillis = 0;
 
-// timer, counts up through a whole turn (working and any waiting in between), once done it counts down to deep sleep
+// timer, counts up through a whole turn (working and any waiting in between), otherwise it counts down to deep sleep
 bool isTimerVisible = false;
 bool isTimerRunning = false;
 bool isTurnActive = false;
@@ -284,7 +284,7 @@ void updateTimer() {
         isTimerVisible = true;
         isTimerRunning = true;
     } else {
-        isTimerVisible = state == "done";
+        isTimerVisible = state != "updating";  // the progress is shown there
         isTimerRunning = false;
         isTurnActive = false;
     }
@@ -641,6 +641,7 @@ void setup() {
     server.begin();
     setupUpdate();
 
+    updateTimer();
     drawStartup();  // last, so the wifi already connects in the background
 
 }
