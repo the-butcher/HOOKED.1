@@ -22,7 +22,7 @@ Claude Code runs a [hook](https://code.claude.com/docs/en/hooks-guide) on each e
 http://<esp32-ip>/status?s=working&id=354b9485
 ```
 
-The `id` is the start of Claude Code's session ID, so the board can tell sessions apart. `SessionEnd` sends `end`, which removes the session.
+The `id` is the start of Claude Code's session ID, so the board can tell sessions apart. `SessionEnd` sends `end`, which removes the session. Closing a session does not count as activity, so the sleep countdown goes on, and if it was the last session and it was done, the done screen stays.
 
 Prompts and code are never sent. If the board is offline, `curl` gives up after one second and Claude Code carries on.
 

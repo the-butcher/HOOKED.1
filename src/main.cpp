@@ -410,10 +410,12 @@ void updateTimer() {
 
 }
 
-void applyState(const String& value) {
+void applyState(const String& value, bool isActivity = true) {
 
     state = value;
-    lastActivityMillis = millis();
+    if (isActivity) {
+        lastActivityMillis = millis();
+    }
 
     background = COLOR_UNKNOWN;
     foreground = ST77XX_WHITE;
@@ -536,9 +538,10 @@ void updateSession(session_t& session, const String& value) {
 }
 
 /**
- * picks the session to show, redraws only what changed
+ * picks the session to show, redraws only what changed;
+ * a closed session is no activity, and when the last one closes after done, done stays on the screen
  */
-void showSessions() {
+void showSessions(bool isActivity = true) {
 
     session_t* shown = nullptr;
     for (session_t& session : sessions) {
@@ -570,8 +573,11 @@ void showSessions() {
     shownSession = shown;
 
     String shownState = shown != nullptr ? shown->state : String("ready");
+    if (!isActivity && shown == nullptr && state == "done") {
+        shownState = state;
+    }
     if (shownState != state) {
-        applyState(shownState);
+        applyState(shownState, isActivity);
         return;
     }
     updateTimer();
@@ -598,15 +604,16 @@ void handleStatus() {
 
     server.send(200, "text/plain", value + "\n");  // respond first, so drawing never delays the caller
 
-    lastActivityMillis = millis();
-    if (value == "end") {  // the session was closed
+    if (value == "end") {  // the session was closed, often with the window, not by the user at the board
         session_t* session = findSession(id, false);
         if (session != nullptr) {
             session->isUsed = false;
         }
-    } else {
-        updateSession(*findSession(id, true), value);
+        showSessions(false);
+        return;
     }
+    lastActivityMillis = millis();
+    updateSession(*findSession(id, true), value);
     showSessions();
 
 }

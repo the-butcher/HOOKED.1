@@ -53,7 +53,8 @@ That removes the saved Wi-Fi and update password. Firmware files contain no pass
   - waiting: Notification, only types that need an answer (not idle_prompt,
     the reminder a minute after done), PreToolUse for AskUserQuestion
   - done: Stop, Interrupt (Esc), StopFailure (API error)
-  - end: SessionEnd, removes the session
+  - end: SessionEnd, removes the session. Not an activity: the sleep countdown goes on,
+    and when the last session closes after done, done stays on the screen
   - any other word of 1 to 12 lowercase letters shows the robot
 - curl uses `-s -m 1`, output to /dev/null and `|| true`, so an offline
   ESP32 never blocks Claude Code
