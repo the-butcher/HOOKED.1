@@ -242,6 +242,7 @@ void drawPowerSymbol(int16_t centerX, int16_t centerY) {
 }
 
 void drawSetup();  // below, next to the help
+void drawConnection();  // below
 
 void drawMain() {
 
@@ -275,12 +276,21 @@ void drawMain() {
 
     drawBattery();
 
+    drawConnection();
+
+}
+
+/**
+ * "no wifi" in the upper left corner, on its own so connecting does not redraw the whole screen
+ */
+void drawConnection() {
+    display.fillRect(4, 5, 7 * 6, 8, background);  // 7 characters of 6x8 pixels
     if (!isConnected) {
+        display.setTextColor(foreground);
         display.setTextSize(1);
         display.setCursor(4, 5);
         display.print("no wifi");
     }
-
 }
 
 /**
@@ -708,8 +718,8 @@ void stepConnection() {
         Serial.println(isConnected ? "wifi connected, ip: " + WiFi.localIP().toString() : String("wifi disconnected"));
         if (isHelpVisible) {
             drawHelp();
-        } else {
-            drawMain();
+        } else if (!isSetupActive) {
+            drawConnection();  // only the label, a full redraw would flicker
         }
     }
 }
@@ -1072,7 +1082,6 @@ void stepSetup() {
 
 void setup() {
 
-    setCpuFrequencyMhz(CPU_FREQUENCY_MHZ);
     Serial.begin(115200);
     if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED) {
         delay(2000);  // give the USB serial port time to enumerate, not needed when woken by a button
@@ -1102,6 +1111,10 @@ void setup() {
 
     display.fillScreen(ST77XX_BLACK);
     analogWrite(TFT_BACKLITE, BRIGHTNESS_FULL);
+
+    // only once the screen is black: changed first thing in setup(), it showed noise for a moment when waking;
+    // before the wifi starts, so its connection is not disturbed
+    setCpuFrequencyMhz(CPU_FREQUENCY_MHZ);
 
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // keeps response times well below curl's 1s timeout, until energy saving begins
