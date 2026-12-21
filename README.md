@@ -30,25 +30,33 @@ Prompts and code are never sent. If the board is offline, `curl` gives up after 
 
 ## Setup
 
-You need [PlatformIO](https://platformio.org/) and a 2.4 GHz Wi-Fi network.
+You need [PlatformIO](https://platformio.org/) and a 2.4 GHz Wi-Fi network. No passwords go into the code.
 
-1. Copy `include/secrets.h.example` to `include/secrets.h` and fill in your Wi-Fi name and password, and choose a password for updates over Wi-Fi.
-2. Connect the board and flash it:
+1. Connect the board and flash it:
 
    ```
    pio run -t upload
    ```
 
    If the port is missing or can't be opened, hold BOOT (D0), tap RESET, release BOOT and try again.
-3. Press D2, next to the `?` on the display, to see the IP address. Reserve it for the board in your router, because the hooks need a fixed address.
-4. Test it:
+2. The board shows `Wi-Fi setup` with a network name and password. Join that network on your phone. A setup page opens, otherwise open `http://192.168.4.1`.
+3. Choose your Wi-Fi, enter its password and choose an update password, see [Updating over Wi-Fi](#updating-over-wi-fi). Save, and the board restarts and connects.
+4. Press D2, next to the `?` on the display, to see the IP address. Reserve it for the board in your router, because the hooks need a fixed address.
+5. Test it:
 
    ```
    curl "http://<esp32-ip>/status?s=done"
    ```
 
-5. Merge the hooks from `examples/settings.json` into your Claude Code user settings, `~/.claude/settings.json`, and replace `<esp32-ip>`. Keep any settings you already have. The commands need a bash shell, on Windows that is Git Bash.
-6. Run `/hooks` in Claude Code to check them.
+6. Merge the hooks from `examples/settings.json` into your Claude Code user settings, `~/.claude/settings.json`, and replace `<esp32-ip>`. Keep any settings you already have. The commands need a bash shell, on Windows that is Git Bash.
+7. Run `/hooks` in Claude Code to check them.
+
+## Wi-Fi setup
+
+- It opens by itself when no Wi-Fi is saved, or when the board can't connect within a minute after starting. Hold D1 for 3 seconds to open or close it yourself.
+- It closes after 10 minutes without use. While it is open, the board shows no status.
+- The setup network's password is made at random on the first start and only shown on the display.
+- The Wi-Fi details and the update password stay through firmware updates. `pio run -t erase` removes them, for example before you give the board away. Flash it again afterwards.
 
 ## Updating over Wi-Fi
 
@@ -59,7 +67,7 @@ pio run -e ota -t upload
 ```
 
 - The board must be awake, so press a button first if the screen is off. It shows `updating` with the progress, then restarts.
-- The password is `OTA_PASSWORD` in `include/secrets.h`. To change it, flash over USB. Without that line, updates over Wi-Fi are turned off.
+- Put the update password from the Wi-Fi setup into a file `ota_password.txt` in the project folder. Git ignores it. Without an update password, updates over Wi-Fi are turned off. To change it, open the Wi-Fi setup again.
 - If `claude-status.local` is not found, add `--upload-port <esp32-ip>`.
 - Your computer's firewall must let Python accept connections from the board.
 

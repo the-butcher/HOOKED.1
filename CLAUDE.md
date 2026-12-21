@@ -12,20 +12,21 @@ Working and in daily use. Overview and usage: README.md
 - Developed on Windows 11, hooks run in Git Bash there. Not tested on macOS or Linux
 
 ## First setup on a new computer
-If include/secrets.h is missing, or the user asks to set up the board, go through
-these steps in order. (User) marks what only the user can do: ask, then wait.
+If the user asks to set up the board, go through these steps in order.
+(User) marks what only the user can do: ask, then wait. Never ask for passwords in
+the chat, and never read or print ota_password.txt
 1. Check for pio (see Flashing). If it is missing, offer to install it, for example
    with `pip install platformio`
-2. If include/secrets.h is missing, copy it from include/secrets.h.example
-3. (User) Fill in include/secrets.h in an editor: Wi-Fi name and password (2.4 GHz),
-   and a new OTA password, letters and digits only. Never ask for these in the chat,
-   never read or print the file. To check for leftovers, only count the placeholders:
-   `grep -cE 'your-ssid|your-password|chooseYourOwn' include/secrets.h` should give 0
-4. (User) Connect the board with a USB data cable
-5. `pio run -t upload`, the first build downloads the toolchain and takes a while.
+2. (User) Connect the board with a USB data cable
+3. `pio run -t upload`, the first build downloads the toolchain and takes a while.
    Port problems: see Flashing
-6. (User) Press D2 and read the IP address from the display. "no wifi" at the top
-   left means it is not connected: check secrets.h and that the network is 2.4 GHz
+4. (User) The display shows "Wi-Fi setup": join the network shown on it with a phone,
+   choose the Wi-Fi (2.4 GHz), enter its password and an update password, save
+5. (User) Create ota_password.txt in the project folder with the same update password.
+   Check it without reading it: `grep -cE '^[A-Za-z0-9]{8,32}\s*$' ota_password.txt`
+   should give 1
+6. (User) Press D2 and read the IP address from the display. If it can't connect,
+   the setup opens again after a minute
 7. Test with `curl -m 3 "http://<esp32-ip>/status?s=waiting"`, then ask the user
    whether the display shows it
 8. Hooks: show the user what will be added to ~/.claude/settings.json and ask first.
@@ -35,9 +36,8 @@ these steps in order. (User) marks what only the user can do: ask, then wait.
 10. Recommend reserving the IP address for the board in the router
 
 The IP goes only into the user settings, not into files in this repo.
-Before a used board is given away: `pio run -t erase` over USB. Flashing alone can
-leave old passwords in the second firmware slot. Never share .pio or a built
-firmware file, they contain the passwords.
+Before a used board is given away: `pio run -t erase` over USB, then flash it.
+That removes the saved Wi-Fi and update password. Firmware files contain no passwords.
 
 ## Design
 - Event -> hook runs curl -> HTTP GET http://<esp32-ip>/status?s=<state>
@@ -52,6 +52,11 @@ firmware file, they contain the passwords.
   - any other word of 1 to 12 lowercase letters shows the robot
 - curl uses `-s -m 1`, output to /dev/null and `|| true`, so an offline
   ESP32 never blocks Claude Code
+- Wi-Fi setup (WiFiManager, non-blocking): opens without saved Wi-Fi, when connecting
+  fails for 60 seconds after start, or by holding D1 for 3 seconds. Asks for the Wi-Fi
+  and the update password, restarts after saving. Its menu has no firmware upload,
+  that page has no password. Wi-Fi details, update password and the random setup
+  network password are kept in flash (NVS) and survive updates
 - GET /battery returns charge, voltage and charging rate
 - Timer: runs through working and waiting, otherwise it counts down to deep sleep
 - D0 goes to deep sleep right away, after the button is released
@@ -69,7 +74,8 @@ firmware file, they contain the passwords.
 - Draw off-screen or overwrite in place, so nothing flickers
 
 ## Rules
-- Wi-Fi credentials and the OTA password go in include/secrets.h, listed in .gitignore
+- No passwords in the code: Wi-Fi and update password come from the Wi-Fi setup,
+  the PC keeps the update password in ota_password.txt, listed in .gitignore
 - The repo may be published: no IPs, credentials or email addresses in files
 - Send only simple state words, never prompts or code (no authentication)
 - Merge hooks into existing settings, never overwrite them
@@ -78,8 +84,8 @@ firmware file, they contain the passwords.
 ## Flashing
 - `pio run -t upload`, if pio is not on the PATH, look in ~/.platformio/penv/Scripts
   (Windows) or ~/.platformio/penv/bin (macOS, Linux)
-- Over Wi-Fi: `pio run -e ota -t upload`, the board must be awake. Uses OTA_PASSWORD
-  from include/secrets.h (scripts/ota_password.py), never print it
+- Over Wi-Fi: `pio run -e ota -t upload`, the board must be awake. Uses the password
+  in ota_password.txt (scripts/ota_password.py), never print it
 - Do not use `-t nobuild`, the upload then fails
 - In deep sleep the USB port is off, press a button first
 - If the port can't be opened: replug USB, hold BOOT (D0), tap RESET, release BOOT

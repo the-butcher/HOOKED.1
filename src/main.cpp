@@ -3,13 +3,14 @@
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <SPI.h>
+#include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <WiFiManager.h>
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
 
 #include "battery.h"
-#include "secrets.h"
 #include "sprites.h"
 
 const uint16_t PANEL__WIDTH = 135;  // native panel dimensions, before rotation
@@ -24,6 +25,11 @@ const uint8_t STATE_______Y = 2;
 const uint8_t TIMER_______Y = 116;
 
 const uint32_t BUTTON_DEBOUNCE_MS = 50;
+const uint32_t SETUP_HOLD_MS = 3000;  // holding D1 this long opens or closes the wifi setup
+const uint32_t CONNECT_TIMEOUT_MS = 60000;  // the wifi setup opens when the board can not connect after starting
+const uint32_t SETUP_TIMEOUT_MS = 10 * 60000;  // and closes again when its page is not used
+const uint8_t PASSWORD_MIN_LENGTH = 8;
+const uint8_t PASSWORD_MAX_LENGTH = 32;
 const uint32_t HELP___DURATION_MS = 8000;
 const uint32_t BATTERY_INTERVAL_MS = 5000;
 const uint8_t BATTERY_LOW_PERCENT = 20;
@@ -49,10 +55,25 @@ struct button_t {
 };
 button_t buttonSleep = { 0, LOW, true, 0 };   // D0
 button_t button_Help = { 2, HIGH, true, 0 };  // D2
+button_t buttonSetup = { 1, HIGH, true, 0 };  // D1
 
 Adafruit_ST7789 display(TFT_CS, TFT_DC, TFT_RST);
 GFXcanvas16 spriteCanvas(SPRITE_EXTENT, SPRITE_EXTENT);
-WebServer server(80);
+WebServer server(80);  // started once connected, the wifi setup needs the same port before
+bool isServerStarted = false;
+
+// wifi setup, a network of its own with a page to choose the wifi and the update password
+WiFiManager wifiManager;
+WiFiManagerParameter otaParameter("ota", "Update password for flashing over Wi-Fi, 8 to 32 letters and digits. Leave empty to keep the current one", "", PASSWORD_MAX_LENGTH, "autocomplete='off' autocapitalize='off' minlength='8' pattern='[A-Za-z0-9]{8,32}' title='8 to 32 letters and digits'");
+Preferences preferences;
+String setupName;
+String setupPassword;  // random, made on the first start, shown on the display
+String otaPassword;  // empty turns updates over wifi off
+bool isSetupActive = false;
+bool isSetupChanged = false;
+uint32_t connectStartMillis = 0;
+bool isConnectPending = false;  // a connection attempt that has not succeeded yet
+uint32_t setupPressMillis = 0;
 
 String state = "ready";
 bool isConnected = false;
@@ -182,7 +203,14 @@ void drawPowerSymbol(int16_t centerX, int16_t centerY) {
     display.fillRect(centerX - 1, centerY - 8, 2, 8, foreground);
 }
 
+void drawSetup();  // below, next to the help
+
 void drawMain() {
+
+    if (isSetupActive) {
+        drawSetup();
+        return;
+    }
 
     display.fillScreen(background);
     drawFrame();
@@ -214,6 +242,41 @@ void drawMain() {
         display.setCursor(4, 5);
         display.print("no wifi");
     }
+
+}
+
+/**
+ * the steps of the wifi setup, instead of the main screen while it is open
+ */
+void drawSetup() {
+
+    display.fillScreen(COLOR____HELP);
+    display.setTextColor(ST77XX_WHITE);
+
+    display.setTextSize(2);
+    display.setCursor(8, 6);
+    display.print("Wi-Fi setup");
+
+    display.setTextSize(1);
+    display.setCursor(8, 30);
+    display.print("1. Join this network on your phone:");
+    display.setTextSize(2);
+    display.setCursor(8, 42);
+    display.print(setupName);
+    display.setTextSize(1);
+    display.setCursor(8, 64);
+    display.print("   password:");
+    display.setTextSize(2);
+    display.setCursor(8, 76);
+    display.print(setupPassword);
+
+    display.setTextSize(1);
+    display.setCursor(8, 100);
+    display.print("2. Choose your Wi-Fi on the page");
+    display.setCursor(8, 112);
+    display.print("   that opens, or open 192.168.4.1");
+    display.setCursor(8, 125);
+    display.print("Hold D1 for 3 s to cancel");
 
 }
 
@@ -255,7 +318,7 @@ void drawHelp() {
     drawHelpLegend(94, COLOR_WAITING, "waiting for you");
     drawHelpLegend(107, COLOR____DONE, "done, counts down to sleep");
     display.setCursor(8, 122);
-    display.print("D0: sleep now, any button wakes");
+    display.print("D0: sleep  D1, hold: Wi-Fi setup");
 
     drawHelpIndicator();
 
@@ -307,6 +370,8 @@ void applyState(const String& value) {
         background = COLOR_WAITING;
         foreground = ST77XX_BLACK;
         animation = &ANIMATION_WAITING;
+    } else if (state == "updating") {
+        animation = &ANIMATION_UPDATING;
     } else if (state == "done") {
         background = COLOR____DONE;
         foreground = ST77XX_BLACK;
@@ -370,10 +435,14 @@ void handleBattery() {
 /**
  * flashing over wifi, only with a password; the loop stands still during an update, so the board can not fall asleep
  */
+void stepAnimation();  // below
+
 void setupUpdate() {
-#ifdef OTA_PASSWORD
+    if (otaPassword.isEmpty()) {
+        return;
+    }
     ArduinoOTA.setHostname(HOSTNAME);
-    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.setPassword(otaPassword.c_str());
     ArduinoOTA.onStart([]() {
         isHelpVisible = false;
         isDimmed = false;
@@ -387,6 +456,7 @@ void setupUpdate() {
             shownPercent = percent;
             drawProgress(percent);
         }
+        stepAnimation();  // the loop stands still during an update
     });
     ArduinoOTA.onError([](ota_error_t error) {
         Serial.printf("update failed: %d\n", error);
@@ -394,33 +464,33 @@ void setupUpdate() {
             applyState("ready");
         }
     });
-#endif
 }
 
 void startUpdateService() {
-#ifdef OTA_PASSWORD
     static bool isStarted = false;
-    if (!isStarted) {
+    if (!isStarted && !otaPassword.isEmpty()) {
         isStarted = true;
         ArduinoOTA.begin();
     }
-#endif
 }
 
 void stepUpdate() {
-#ifdef OTA_PASSWORD
     ArduinoOTA.handle();  // does nothing before begin()
-#endif
 }
 
 void stepConnection() {
     bool isConnectedNow = WiFi.status() == WL_CONNECTED;
+    if (isConnectedNow && !isSetupActive) {  // the setup uses the same port
+        isConnectPending = false;
+        if (!isServerStarted) {
+            isServerStarted = true;
+            server.begin();
+        }
+        startUpdateService();
+    }
     if (isConnectedNow != isConnected) {
         isConnected = isConnectedNow;
         Serial.println(isConnected ? "wifi connected, ip: " + WiFi.localIP().toString() : String("wifi disconnected"));
-        if (isConnected) {
-            startUpdateService();
-        }
         if (isHelpVisible) {
             drawHelp();
         } else {
@@ -467,7 +537,7 @@ void stepBattery() {
         battery_t previous = battery;
         battery = readBattery();
         bool isChanged = battery.isValid != previous.isValid || battery.shownPercent() != previous.shownPercent() || battery.isCharging() != previous.isCharging();
-        if (isChanged && !isHelpVisible) {
+        if (isChanged && !isHelpVisible && !isSetupActive) {
             drawBattery();
         }
     }
@@ -481,7 +551,7 @@ bool isIdleFor(uint32_t duration) {
 }
 
 void stepBacklight() {
-    bool isDimmedNow = isIdleFor(DIM_DELAY_MS);
+    bool isDimmedNow = isIdleFor(DIM_DELAY_MS) && !isSetupActive;  // the setup must stay readable
     if (isDimmedNow != isDimmed) {
         isDimmed = isDimmedNow;
         analogWrite(TFT_BACKLITE, isDimmed ? BRIGHTNESS__DIM : BRIGHTNESS_FULL);
@@ -584,7 +654,7 @@ void stepTimer() {
         uint32_t seconds = currentTimerSeconds();
         if (seconds != timerSeconds) {
             timerSeconds = seconds;
-            if (!isHelpVisible) {
+            if (!isHelpVisible && !isSetupActive) {
                 drawTimer();
             }
         }
@@ -593,10 +663,139 @@ void stepTimer() {
 
 void stepAnimation() {
     uint16_t duration = frameIndex == 0 ? animation->firstFrameMillis : animation->frameMillis;
-    if (!isHelpVisible && millis() - lastFrameMillis >= duration) {
+    if (!isHelpVisible && !isSetupActive && millis() - lastFrameMillis >= duration) {
         frameIndex = (frameIndex + 1) % animation->frameCount;
         drawFrame();
     }
+}
+
+bool isValidPassword(const String& value) {
+    if (value.length() < PASSWORD_MIN_LENGTH || value.length() > PASSWORD_MAX_LENGTH) {
+        return false;
+    }
+    for (char c : value) {
+        if (!isalnum((unsigned char)c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * settings kept in flash, they survive firmware updates, only erasing the flash removes them
+ */
+void loadSettings() {
+
+    preferences.begin("status", false);
+    otaPassword = preferences.getString("ota", "");
+    if (!isValidPassword(otaPassword)) {
+        otaPassword = "";
+    }
+
+    setupPassword = preferences.getString("setup", "");
+    if (setupPassword.length() != PASSWORD_MIN_LENGTH) {
+        const char* letters = "abcdefghjkmnpqrstuvwxyz23456789";  // nothing that looks alike on the display
+        setupPassword = "";
+        for (uint8_t i = 0; i < PASSWORD_MIN_LENGTH; i++) {
+            setupPassword += letters[esp_random() % strlen(letters)];  // true random once the radio is on
+        }
+        preferences.putString("setup", setupPassword);
+    }
+
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    char name[32];
+    snprintf(name, sizeof(name), "%s-%02x%02x", HOSTNAME, mac[4], mac[5]);
+    setupName = name;
+
+}
+
+void saveSetupSettings() {
+    String value = otaParameter.getValue();
+    value.trim();
+    if (isValidPassword(value)) {
+        preferences.putString("ota", value);
+        isSetupChanged = true;
+    }
+}
+
+void setupWifiManager() {
+    wifiManager.setDebugOutput(false);  // it would print the wifi password
+    wifiManager.setConfigPortalBlocking(false);
+    wifiManager.setConfigPortalTimeout(SETUP_TIMEOUT_MS / 1000);
+    std::vector<const char*> menu = { "wifi", "exit" };  // no firmware upload page, it has no password
+    wifiManager.setMenu(menu);
+    wifiManager.setTitle("Claude status");
+    wifiManager.setHostname(HOSTNAME);
+    wifiManager.addParameter(&otaParameter);
+    wifiManager.setSaveParamsCallback(saveSetupSettings);
+}
+
+void startSetup() {
+    if (isSetupActive) {
+        return;
+    }
+    Serial.println("wifi setup opened");
+    if (isServerStarted) {
+        server.stop();
+        isServerStarted = false;
+    }
+    isSetupActive = true;
+    isSetupChanged = false;
+    isHelpVisible = false;
+    isConnectPending = false;
+    wifiManager.startConfigPortal(setupName.c_str(), setupPassword.c_str());
+    drawMain();
+}
+
+void startConnection() {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin();  // with the details saved in flash
+    connectStartMillis = millis();
+    isConnectPending = true;
+}
+
+/**
+ * opens by itself without saved wifi or when connecting fails, D1 held opens and closes it,
+ * the board restarts after anything was saved, so every part starts with the new settings
+ */
+void stepSetup() {
+
+    if (isNewPress(buttonSetup)) {
+        setupPressMillis = millis();
+    }
+    if (setupPressMillis != 0 && !buttonSetup.wasPressed) {
+        setupPressMillis = 0;
+    }
+    if (setupPressMillis != 0 && millis() - setupPressMillis >= SETUP_HOLD_MS) {
+        setupPressMillis = 0;
+        if (isSetupActive) {
+            wifiManager.stopConfigPortal();
+        } else {
+            startSetup();
+        }
+    }
+
+    if (isSetupActive) {
+        bool isSaved = wifiManager.process();
+        if (isSaved || !wifiManager.getConfigPortalActive()) {
+            isSetupActive = false;
+            Serial.println("wifi setup closed");
+            if (isSaved || isSetupChanged) {
+                display.fillScreen(COLOR____HELP);
+                display.setTextSize(2);
+                display.setCursor(8, 6);
+                display.print("Saved, restarting");
+                delay(1000);
+                ESP.restart();
+            }
+            startConnection();
+            drawMain();
+        }
+    } else if (isConnectPending && millis() - connectStartMillis >= CONNECT_TIMEOUT_MS) {
+        startSetup();
+    }
+
 }
 
 void setup() {
@@ -634,15 +833,22 @@ void setup() {
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // keeps response times well below curl's 1s timeout
     WiFi.setAutoReconnect(true);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    loadSettings();
+    setupWifiManager();
+    bool hasWifi = wifiManager.getWiFiIsSaved();
+    if (hasWifi) {
+        startConnection();
+    }
 
     server.on("/status", HTTP_GET, handleStatus);
     server.on("/battery", HTTP_GET, handleBattery);
-    server.begin();
     setupUpdate();
 
     updateTimer();
-    drawStartup();  // last, so the wifi already connects in the background
+    drawStartup();  // after connecting began, so the wifi connects in the background
+    if (!hasWifi) {
+        startSetup();
+    }
 
 }
 
@@ -651,6 +857,7 @@ void loop() {
     stepConnection();
     server.handleClient();
     stepUpdate();
+    stepSetup();
     stepHelp();
     stepBattery();
     stepBacklight();

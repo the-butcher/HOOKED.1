@@ -462,6 +462,65 @@ const sprite_t FRAMES____DONE[] = {
 };
 const animation_t ANIMATION____DONE = { FRAMES____DONE, sizeof(FRAMES____DONE) / sizeof(sprite_t), 40, 3000, 0 };
 
+// download arrow, drops into a tray while an update is written
+const sprite_t FRAMES_UPDATING[] = {
+    {
+        "................",
+        "......kkkk......",
+        "......keek......",
+        "......keek......",
+        "...kkkkeekkkk...",
+        "...keeeeeeeek...",
+        "....keeeeeek....",
+        ".....keeeek.....",
+        "......keek......",
+        ".......kk.......",
+        "................",
+        ".kkk........kkk.",
+        ".kgk........kgk.",
+        ".kgkkkkkkkkkkgk.",
+        ".kggggggggggggk.",
+        ".kkkkkkkkkkkkkk.",
+    },
+    {
+        "................",
+        "................",
+        "......kkkk......",
+        "......keek......",
+        "......keek......",
+        "...kkkkeekkkk...",
+        "...keeeeeeeek...",
+        "....keeeeeek....",
+        ".....keeeek.....",
+        "......keek......",
+        ".......kk.......",
+        ".kkk........kkk.",
+        ".kgk........kgk.",
+        ".kgkkkkkkkkkkgk.",
+        ".kggggggggggggk.",
+        ".kkkkkkkkkkkkkk.",
+    },
+    {
+        "................",
+        "................",
+        "................",
+        "......kkkk......",
+        "......keek......",
+        "......keek......",
+        "...kkkkeekkkk...",
+        "...keeeeeeeek...",
+        "....keeeeeek....",
+        ".....keeeek.....",
+        "......keek......",
+        ".kkk...kk...kkk.",
+        ".kgk........kgk.",
+        ".kgkkkkkkkkkkgk.",
+        ".kggggggggggggk.",
+        ".kkkkkkkkkkkkkk.",
+    },
+};
+const animation_t ANIMATION_UPDATING = { FRAMES_UPDATING, sizeof(FRAMES_UPDATING) / sizeof(sprite_t), 250, 250, 0 };
+
 // robot, blinks; for any other state
 const sprite_t FRAMES_UNKNOWN[] = {
     {
