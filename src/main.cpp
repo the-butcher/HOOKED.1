@@ -16,6 +16,9 @@
 const uint16_t PANEL__WIDTH = 135;  // native panel dimensions, before rotation
 const uint16_t PANEL_HEIGHT = 240;
 const uint8_t STATE_MAX_LENGTH = 12;
+const uint8_t SESSION_MAX = 8;  // Claude Code sessions, each hook sends a short id of its session
+const uint8_t SESSION_ID_MAX_LENGTH = 16;
+const uint32_t SESSION_STALE_MS = 30 * 60000;  // a working session without news for this long counts as done
 const char* const HOSTNAME = "claude-status";  // .local, same name as upload_port in platformio.ini
 
 const uint8_t SPRITE_SCALE = 5;  // 16x16 -> 80x80 pixels on the display
@@ -34,8 +37,12 @@ const uint32_t HELP___DURATION_MS = 8000;
 const uint32_t BATTERY_INTERVAL_MS = 5000;
 const uint8_t BATTERY_LOW_PERCENT = 20;
 
-const uint32_t DIM_DELAY_MS = 60000;  // time without a running turn until the screen dims
-const uint32_t SLEEP_DELAY_MS = 30 * 60000;  // same, until deep sleep
+// power: awake, then energy saving (dimmed, wifi power saving), then deep sleep, each counted from the last activity
+// without a running turn; both delays can be changed in the wifi setup, these are the defaults
+const uint16_t SAVING_DELAY_MINUTES = 5;
+const uint16_t SLEEP_DELAY_MINUTES = 30;
+const uint16_t DELAY_MAX_MINUTES = 720;
+const uint32_t CPU_FREQUENCY_MHZ = 80;  // the lowest clock that still runs the wifi, saves about 10 mA
 const uint8_t BRIGHTNESS_FULL = 255;
 const uint8_t BRIGHTNESS__DIM = 20;
 const uint8_t BRIGHTNESS__OFF = 100;  // during the shutdown animation
@@ -65,12 +72,15 @@ bool isServerStarted = false;
 // wifi setup, a network of its own with a page to choose the wifi and the update password
 WiFiManager wifiManager;
 WiFiManagerParameter otaParameter("ota", "Update password for flashing over Wi-Fi, 8 to 32 letters and digits. Leave empty to keep the current one", "", PASSWORD_MAX_LENGTH, "autocomplete='off' autocapitalize='off' minlength='8' pattern='[A-Za-z0-9]{8,32}' title='8 to 32 letters and digits'");
+WiFiManagerParameter savingParameter("saving", "Minutes without a turn until energy saving (dimmed, Wi-Fi power saving), 1 to 720", "", 3, "type='number' min='1' max='720' required");
+WiFiManagerParameter sleepParameter("sleep", "Minutes without a turn until deep sleep, 1 to 720", "", 3, "type='number' min='1' max='720' required");
 Preferences preferences;
 String setupName;
 String setupPassword;  // random, made on the first start, shown on the display
 String otaPassword;  // empty turns updates over wifi off
 bool isSetupActive = false;
 bool isSetupChanged = false;
+bool isSettingsOnlySave = false;  // saved with empty Wi-Fi fields
 uint32_t connectStartMillis = 0;
 bool isConnectPending = false;  // a connection attempt that has not succeeded yet
 uint32_t setupPressMillis = 0;
@@ -99,8 +109,24 @@ uint32_t helpStartMillis = 0;
 battery_t battery = { false, 0, 0, 0 };
 uint32_t lastBatteryMillis = 0;
 
-bool isDimmed = false;
-uint32_t lastActivityMillis = 0;  // last status change or button press
+uint16_t savingDelayMinutes = SAVING_DELAY_MINUTES;  // from flash, see loadSettings()
+uint16_t sleepDelayMinutes = SLEEP_DELAY_MINUTES;
+bool isSaving = false;  // energy saving: dimmed, wifi power saving
+uint32_t lastActivityMillis = 0;  // last status or button press
+
+// the display shows the most urgent session: waiting, then working, then done, the newest among equals
+struct session_t {
+    bool isUsed;
+    String id;  // empty for requests without an id
+    String state;
+    uint32_t lastMillis;
+    uint32_t turnStartMillis;
+    bool isTurnActive;
+};
+session_t sessions[SESSION_MAX];
+session_t* shownSession = nullptr;
+uint8_t badgeCount = 0;  // sessions in the shown state, from two on
+uint32_t lastStaleCheckMillis = 0;
 
 /**
  * draws the current animation frame, composed off-screen first so it does not flicker
@@ -115,6 +141,18 @@ void drawFrame() {
                 spriteCanvas.fillRect(col * SPRITE_SCALE, row * SPRITE_SCALE, SPRITE_SCALE, SPRITE_SCALE, spriteColor(pixel));
             }
         }
+    }
+    if (badgeCount >= 2 && (state == "working" || state == "waiting")) {
+        // number of sessions in this state, a badge on the upper right of the icon
+        const int16_t radius = 10;
+        const int16_t centerX = SPRITE_EXTENT - radius - 1;
+        const int16_t centerY = radius + 1;
+        spriteCanvas.fillCircle(centerX, centerY, radius, ST77XX_RED);
+        spriteCanvas.drawCircle(centerX, centerY, radius, ST77XX_WHITE);
+        spriteCanvas.setTextColor(ST77XX_WHITE);
+        spriteCanvas.setTextSize(2);
+        spriteCanvas.setCursor(centerX - 5, centerY - 7);
+        spriteCanvas.print(badgeCount);
     }
     display.drawRGBBitmap((display.width() - SPRITE_EXTENT) / 2, SPRITE______Y + animation->offsetY, spriteCanvas.getBuffer(), SPRITE_EXTENT, SPRITE_EXTENT);
     lastFrameMillis = millis();
@@ -324,32 +362,39 @@ void drawHelp() {
 
 }
 
+uint32_t sleepDelayMillis() {
+    return (uint32_t)sleepDelayMinutes * 60000;
+}
+
+uint32_t secondsUntilSleep() {
+    uint32_t idleMillis = millis() - lastActivityMillis;
+    return idleMillis < sleepDelayMillis() ? (sleepDelayMillis() - idleMillis + 999) / 1000 : 0;
+}
+
 uint32_t currentTimerSeconds() {
     if (isTimerRunning) {
         return (millis() - timerStartMillis) / 1000;
     }
-    uint32_t idleMillis = millis() - lastActivityMillis;
-    return idleMillis < SLEEP_DELAY_MS ? (SLEEP_DELAY_MS - idleMillis + 999) / 1000 : 0;
+    return secondsUntilSleep();
 }
 
+/**
+ * the timer shows the turn of the shown session, the board is busy while any session has a turn
+ */
 void updateTimer() {
 
-    bool isWorking = state == "working";
-    bool isWaiting = state == "waiting";
+    isTurnActive = false;
+    for (const session_t& session : sessions) {
+        isTurnActive = isTurnActive || (session.isUsed && session.isTurnActive);
+    }
 
-    if (isWorking || isWaiting) {
-        // a reminder to the user after "done" is also "waiting", but not part of a turn,
-        // so the timer restarts there and once more when the next turn begins
-        if (!isTurnActive) {
-            timerStartMillis = millis();
-        }
-        isTurnActive = isTurnActive || isWorking;
+    if ((state == "working" || state == "waiting") && shownSession != nullptr) {
+        timerStartMillis = shownSession->turnStartMillis;
         isTimerVisible = true;
         isTimerRunning = true;
     } else {
         isTimerVisible = state != "updating";  // the progress is shown there
         isTimerRunning = false;
-        isTurnActive = false;
     }
     timerSeconds = currentTimerSeconds();
 
@@ -404,22 +449,176 @@ bool isValidState(const String& value) {
     return true;
 }
 
+/**
+ * a short id made of lowercase letters and digits, or none
+ */
+bool isValidSessionId(const String& value) {
+    if (value.length() > SESSION_ID_MAX_LENGTH) {
+        return false;
+    }
+    for (char c : value) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint8_t statePriority(const String& value) {
+    if (value == "waiting") {
+        return 3;
+    }
+    if (value == "working") {
+        return 2;
+    }
+    if (value == "done") {
+        return 1;
+    }
+    return 0;
+}
+
+/**
+ * when all places are taken, the least urgent and then the oldest session makes room
+ */
+session_t* findSession(const String& id, bool isCreating) {
+    for (session_t& session : sessions) {
+        if (session.isUsed && session.id == id) {
+            return &session;
+        }
+    }
+    if (!isCreating) {
+        return nullptr;
+    }
+    session_t* place = nullptr;
+    for (session_t& session : sessions) {
+        if (!session.isUsed) {
+            place = &session;
+            break;
+        }
+    }
+    if (place == nullptr) {
+        place = &sessions[0];
+        for (session_t& session : sessions) {
+            uint8_t priority = statePriority(session.state);
+            uint8_t placePriority = statePriority(place->state);
+            if (priority < placePriority || (priority == placePriority && millis() - session.lastMillis > millis() - place->lastMillis)) {
+                place = &session;
+            }
+        }
+    }
+    *place = { true, id, "", 0, 0, false };
+    return place;
+}
+
+void updateSession(session_t& session, const String& value) {
+    if (value == "working" || value == "waiting") {
+        // a reminder to the user after "done" is also "waiting", but not part of a turn,
+        // so the timer restarts there and once more when the next turn begins
+        if (value != session.state && !session.isTurnActive) {
+            session.turnStartMillis = millis();
+        }
+        session.isTurnActive = session.isTurnActive || value == "working";
+    } else {
+        session.isTurnActive = false;
+    }
+    session.state = value;
+    session.lastMillis = millis();
+}
+
+/**
+ * picks the session to show, redraws only what changed
+ */
+void showSessions() {
+
+    session_t* shown = nullptr;
+    for (session_t& session : sessions) {
+        if (!session.isUsed) {
+            continue;
+        }
+        if (shown == nullptr) {
+            shown = &session;
+            continue;
+        }
+        uint8_t priority = statePriority(session.state);
+        uint8_t shownPriority = statePriority(shown->state);
+        if (priority > shownPriority || (priority == shownPriority && (int32_t)(session.lastMillis - shown->lastMillis) > 0)) {
+            shown = &session;
+        }
+    }
+
+    uint8_t count = 0;
+    if (shown != nullptr && (shown->state == "working" || shown->state == "waiting")) {
+        for (const session_t& session : sessions) {
+            if (session.isUsed && session.state == shown->state) {
+                count++;
+            }
+        }
+    }
+    uint8_t newBadgeCount = count >= 2 ? count : 0;
+    bool isBadgeChanged = newBadgeCount != badgeCount;
+    badgeCount = newBadgeCount;
+    shownSession = shown;
+
+    String shownState = shown != nullptr ? shown->state : String("ready");
+    if (shownState != state) {
+        applyState(shownState);
+        return;
+    }
+    updateTimer();
+    if (isHelpVisible || isSetupActive) {
+        return;
+    }
+    if (isBadgeChanged) {
+        drawFrame();
+    }
+    if (isTimerVisible) {
+        drawTimer();
+    }
+
+}
+
 void handleStatus() {
 
     String value = server.arg("s");
-    if (!isValidState(value)) {
-        server.send(400, "text/plain", "expected /status?s=<lowercase word>\n");
+    String id = server.arg("id");
+    if (!isValidState(value) || !isValidSessionId(id)) {
+        server.send(400, "text/plain", "expected /status?s=<lowercase word>&id=<optional session id>\n");
         return;
     }
 
     server.send(200, "text/plain", value + "\n");  // respond first, so drawing never delays the caller
 
-    if (value != state) {  // PostToolUse fires often, only redraw on actual changes
-        Serial.print("state: ");
-        Serial.println(value);
-        applyState(value);
+    lastActivityMillis = millis();
+    if (value == "end") {  // the session was closed
+        session_t* session = findSession(id, false);
+        if (session != nullptr) {
+            session->isUsed = false;
+        }
+    } else {
+        updateSession(*findSession(id, true), value);
     }
+    showSessions();
 
+}
+
+/**
+ * an interrupted turn may never send "done", it would hide the other sessions
+ */
+void stepSessions() {
+    if (millis() - lastStaleCheckMillis < 10000) {
+        return;
+    }
+    lastStaleCheckMillis = millis();
+    bool isChanged = false;
+    for (session_t& session : sessions) {
+        if (session.isUsed && session.state == "working" && millis() - session.lastMillis >= SESSION_STALE_MS) {
+            updateSession(session, "done");
+            isChanged = true;
+        }
+    }
+    if (isChanged) {
+        showSessions();
+    }
 }
 
 void handleBattery() {
@@ -429,6 +628,21 @@ void handleBattery() {
     }
     char text[64];
     snprintf(text, sizeof(text), "%.1f %%, %.3f V, %.1f %%/h\n", battery.percent, battery.voltage, battery.rate);
+    server.send(200, "text/plain", text);
+}
+
+/**
+ * power state and settings; like /battery not an activity, so asking does not keep the board awake
+ */
+void handlePower() {
+    bool isBusy = isTurnActive || isHelpVisible;  // no countdown then
+    char text[128];
+    int length = snprintf(text, sizeof(text), "%s, saving after %u min, deep sleep after %u min",
+        isBusy ? "busy" : isSaving ? "saving" : "awake", savingDelayMinutes, sleepDelayMinutes);
+    if (!isBusy) {
+        length += snprintf(text + length, sizeof(text) - length, ", deep sleep in %lu s", (unsigned long)secondsUntilSleep());
+    }
+    snprintf(text + length, sizeof(text) - length, ", %lu MHz\n", (unsigned long)getCpuFrequencyMhz());
     server.send(200, "text/plain", text);
 }
 
@@ -445,8 +659,9 @@ void setupUpdate() {
     ArduinoOTA.setPassword(otaPassword.c_str());
     ArduinoOTA.onStart([]() {
         isHelpVisible = false;
-        isDimmed = false;
+        isSaving = false;
         analogWrite(TFT_BACKLITE, BRIGHTNESS_FULL);
+        WiFi.setSleep(false);  // faster upload
         applyState("updating");
     });
     ArduinoOTA.onProgress([](unsigned int written, unsigned int total) {
@@ -461,7 +676,7 @@ void setupUpdate() {
     ArduinoOTA.onError([](ota_error_t error) {
         Serial.printf("update failed: %d\n", error);
         if (state == "updating") {  // not for a wrong password, nothing has started then
-            applyState("ready");
+            showSessions();
         }
     });
 }
@@ -550,11 +765,17 @@ bool isIdleFor(uint32_t duration) {
     return !isTurnActive && !isHelpVisible && millis() - lastActivityMillis >= duration;
 }
 
-void stepBacklight() {
-    bool isDimmedNow = isIdleFor(DIM_DELAY_MS) && !isSetupActive;  // the setup must stay readable
-    if (isDimmedNow != isDimmed) {
-        isDimmed = isDimmedNow;
-        analogWrite(TFT_BACKLITE, isDimmed ? BRIGHTNESS__DIM : BRIGHTNESS_FULL);
+/**
+ * energy saving halves the current (about 51 instead of 120 mA), the screen stays dimly lit so it does not look asleep;
+ * the wifi then answers within about 30 to 150 ms, now and then later, so the first request after a break may be lost,
+ * it ends saving and the next ones are fast again
+ */
+void stepPowerSaving() {
+    bool isSavingNow = isIdleFor((uint32_t)savingDelayMinutes * 60000) && !isSetupActive;  // the setup must stay readable
+    if (isSavingNow != isSaving) {
+        isSaving = isSavingNow;
+        analogWrite(TFT_BACKLITE, isSaving ? BRIGHTNESS__DIM : BRIGHTNESS_FULL);
+        WiFi.setSleep(isSaving);
     }
 }
 
@@ -644,7 +865,7 @@ void goToSleep() {
 }
 
 void stepSleep() {
-    if (isNewPress(buttonSleep) || isIdleFor(SLEEP_DELAY_MS)) {
+    if (isNewPress(buttonSleep) || isIdleFor(sleepDelayMillis())) {
         goToSleep();
     }
 }
@@ -681,6 +902,10 @@ bool isValidPassword(const String& value) {
     return true;
 }
 
+bool isValidDelay(long minutes) {
+    return minutes >= 1 && minutes <= DELAY_MAX_MINUTES;
+}
+
 /**
  * settings kept in flash, they survive firmware updates, only erasing the flash removes them
  */
@@ -702,12 +927,43 @@ void loadSettings() {
         preferences.putString("setup", setupPassword);
     }
 
+    savingDelayMinutes = preferences.getUShort("saving", SAVING_DELAY_MINUTES);
+    if (!isValidDelay(savingDelayMinutes)) {
+        savingDelayMinutes = SAVING_DELAY_MINUTES;
+    }
+    sleepDelayMinutes = preferences.getUShort("sleep", SLEEP_DELAY_MINUTES);
+    if (!isValidDelay(sleepDelayMinutes)) {
+        sleepDelayMinutes = SLEEP_DELAY_MINUTES;
+    }
+
     uint8_t mac[6];
     WiFi.macAddress(mac);
     char name[32];
     snprintf(name, sizeof(name), "%s-%02x%02x", HOSTNAME, mac[4], mac[5]);
     setupName = name;
 
+}
+
+/**
+ * an invalid value keeps the current one, the page itself only accepts valid numbers
+ */
+void saveDelay(WiFiManagerParameter& parameter, const char* key, uint16_t current) {
+    String value = parameter.getValue();
+    value.trim();
+    long minutes = value.toInt();  // 0 for anything that is not a number
+    if (isValidDelay(minutes) && minutes != current) {
+        preferences.putUShort(key, minutes);
+        isSetupChanged = true;
+    }
+}
+
+/**
+ * the fields show the current values
+ */
+void fillDelayParameter(WiFiManagerParameter& parameter, uint16_t minutes) {
+    char text[8];
+    snprintf(text, sizeof(text), "%u", minutes);
+    parameter.setValue(text, 3);
 }
 
 void saveSetupSettings() {
@@ -717,17 +973,27 @@ void saveSetupSettings() {
         preferences.putString("ota", value);
         isSetupChanged = true;
     }
+    saveDelay(savingParameter, "saving", savingDelayMinutes);
+    saveDelay(sleepParameter, "sleep", sleepDelayMinutes);
+    // without a Wi-Fi in the form only the settings were saved, the setup then stays open, see stepSetup()
+    isSettingsOnlySave = wifiManager.server->arg("s").isEmpty();
 }
 
 void setupWifiManager() {
     wifiManager.setDebugOutput(false);  // it would print the wifi password
     wifiManager.setConfigPortalBlocking(false);
     wifiManager.setConfigPortalTimeout(SETUP_TIMEOUT_MS / 1000);
-    std::vector<const char*> menu = { "wifi", "exit" };  // no firmware upload page, it has no password
+    // no firmware upload page, it has no password; no separate settings page either (setParamsPage() would
+    // bring back the default menu with the upload page), saving the wifi page with an empty Wi-Fi changes only the settings
+    std::vector<const char*> menu = { "wifi", "exit" };
     wifiManager.setMenu(menu);
     wifiManager.setTitle("Claude status");
     wifiManager.setHostname(HOSTNAME);
+    fillDelayParameter(savingParameter, savingDelayMinutes);
+    fillDelayParameter(sleepParameter, sleepDelayMinutes);
     wifiManager.addParameter(&otaParameter);
+    wifiManager.addParameter(&savingParameter);
+    wifiManager.addParameter(&sleepParameter);
     wifiManager.setSaveParamsCallback(saveSetupSettings);
 }
 
@@ -742,6 +1008,7 @@ void startSetup() {
     }
     isSetupActive = true;
     isSetupChanged = false;
+    isSettingsOnlySave = false;
     isHelpVisible = false;
     isConnectPending = false;
     wifiManager.startConfigPortal(setupName.c_str(), setupPassword.c_str());
@@ -777,7 +1044,12 @@ void stepSetup() {
     }
 
     if (isSetupActive) {
-        bool isSaved = wifiManager.process();
+        bool isSaved = wifiManager.process();  // a save with a new Wi-Fi has connected when this returns true
+        if (isSettingsOnlySave) {  // WiFiManager would keep the setup open, its "Saved" page has already been sent
+            isSettingsOnlySave = false;
+            delay(500);  // lets the page reach the phone before its network goes away
+            wifiManager.stopConfigPortal();
+        }
         if (isSaved || !wifiManager.getConfigPortalActive()) {
             isSetupActive = false;
             Serial.println("wifi setup closed");
@@ -800,6 +1072,7 @@ void stepSetup() {
 
 void setup() {
 
+    setCpuFrequencyMhz(CPU_FREQUENCY_MHZ);
     Serial.begin(115200);
     if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED) {
         delay(2000);  // give the USB serial port time to enumerate, not needed when woken by a button
@@ -831,7 +1104,7 @@ void setup() {
     analogWrite(TFT_BACKLITE, BRIGHTNESS_FULL);
 
     WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false);  // keeps response times well below curl's 1s timeout
+    WiFi.setSleep(false);  // keeps response times well below curl's 1s timeout, until energy saving begins
     WiFi.setAutoReconnect(true);
     loadSettings();
     setupWifiManager();
@@ -842,6 +1115,7 @@ void setup() {
 
     server.on("/status", HTTP_GET, handleStatus);
     server.on("/battery", HTTP_GET, handleBattery);
+    server.on("/power", HTTP_GET, handlePower);
     setupUpdate();
 
     updateTimer();
@@ -858,9 +1132,10 @@ void loop() {
     server.handleClient();
     stepUpdate();
     stepSetup();
+    stepSessions();
     stepHelp();
     stepBattery();
-    stepBacklight();
+    stepPowerSaving();
     stepSleep();
     stepTimer();
     stepAnimation();

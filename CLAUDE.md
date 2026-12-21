@@ -40,7 +40,11 @@ Before a used board is given away: `pio run -t erase` over USB, then flash it.
 That removes the saved Wi-Fi and update password. Firmware files contain no passwords.
 
 ## Design
-- Event -> hook runs curl -> HTTP GET http://<esp32-ip>/status?s=<state>
+- Event -> hook runs curl -> HTTP GET http://<esp32-ip>/status?s=<state>&id=<id>
+- id: first 8 hex digits of the hook's session_id, read with a bash regex
+  (no jq in Git Bash). Up to 8 sessions; shown is the most urgent (waiting,
+  working, done, newest among equals), a red badge counts sessions in that state
+  from two on. A working session without news for 30 minutes counts as done
 - Hooks are in the user settings (~/.claude/settings.json), for all projects.
   The real IP is only there, the repo has a copy with a placeholder in
   examples/settings.json
@@ -48,22 +52,31 @@ That removes the saved Wi-Fi and update password. Firmware files contain no pass
   - working: UserPromptSubmit, PostToolUse
   - waiting: Notification, only types that need an answer (not idle_prompt,
     the reminder a minute after done), PreToolUse for AskUserQuestion
-  - done: Stop
+  - done: Stop, Interrupt (Esc), StopFailure (API error)
+  - end: SessionEnd, removes the session
   - any other word of 1 to 12 lowercase letters shows the robot
 - curl uses `-s -m 1`, output to /dev/null and `|| true`, so an offline
   ESP32 never blocks Claude Code
 - Wi-Fi setup (WiFiManager, non-blocking): opens without saved Wi-Fi, when connecting
-  fails for 60 seconds after start, or by holding D1 for 3 seconds. Asks for the Wi-Fi
-  and the update password, restarts after saving. Its menu has no firmware upload,
+  fails for 60 seconds after start, or by holding D1 for 3 seconds. Asks for the Wi-Fi,
+  the update password and the two power delays (minutes, 1 to 720, filled with the
+  current values), restarts after saving. Saved with empty Wi-Fi fields, WiFiManager
+  keeps its portal open: the save callback checks arg "s" and stepSetup() closes it. No separate settings page: setParamsPage()
+  would bring back WiFiManager's default menu with the upload page. Its menu has no firmware upload,
   that page has no password. Wi-Fi details, update password and the random setup
-  network password are kept in flash (NVS) and survive updates
+  network password and the power delays are kept in flash (NVS) and survive updates
 - GET /battery returns charge, voltage and charging rate
+- GET /power returns awake, saving or busy, both delays, seconds until deep sleep and
+  the CPU clock. Neither of these two counts as activity
 - Timer: runs through working and waiting, otherwise it counts down to deep sleep
 - D0 goes to deep sleep right away, after the button is released
 - D2 opens the help (IP, legend, battery), closes after 8 seconds
-- Idle means no running turn and no help shown: dims after 60 seconds, deep
-  sleep after 30 minutes (shutdown animation first), D0, D1 or D2 wakes it
-  (startup animation)
+- Idle means no running turn and no help shown, counted from the last status or
+  button press: energy saving after 5 minutes (dimmed, not off, so it does not look
+  asleep, and WiFi.setSleep(true)), deep sleep after 30 minutes (shutdown animation
+  first), D0, D1 or D2 wakes it (startup animation). Both delays come from the setup
+- CPU at 80 MHz, the lowest clock for Wi-Fi. Measured with a PPK2 at 3.7 V: awake
+  120 mA, energy saving 51 mA, deep sleep 0.022 mA
 
 ## Code
 - src/main.cpp: everything else, settings are constants at the top
@@ -77,7 +90,8 @@ That removes the saved Wi-Fi and update password. Firmware files contain no pass
 - No passwords in the code: Wi-Fi and update password come from the Wi-Fi setup,
   the PC keeps the update password in ota_password.txt, listed in .gitignore
 - The repo may be published: no IPs, credentials or email addresses in files
-- Send only simple state words, never prompts or code (no authentication)
+- Send only simple state words and a short session ID, never prompts or code
+  (no authentication)
 - Merge hooks into existing settings, never overwrite them
 - Keep README.md in step with changes to behavior
 
@@ -92,15 +106,17 @@ That removes the saved Wi-Fi and update password. Firmware files contain no pass
 - Claude can't see the display: test with curl, then ask the user to look
 
 ## Known limits
-- Several Claude Code sessions: the last status wins
 - Wi-Fi can't wake the board from deep sleep, each hook then waits up to 1 second
-- An interrupted turn may send no done, the board then stays on working and awake
+- In energy saving a request now and then takes longer than curl's 1 second, the
+  first status after a break is then lost. A longer timeout would slow every tool
+  call while the board is off, so it stays at 1 second
+- While testing, Claude's own session sends working with each tool call and keeps
+  the board awake: send done for its id first
+- SessionEnd may not run when a window is closed, the session then stays until
+  deep sleep
 
 ## Ideas for later
-- Session tracking: send a short session ID, show the most urgent status
-  (waiting, then working, then done) and a count
-- Instead of deep sleep: screen off with Wi-Fi power saving, so a new prompt
-  wakes the display
+- Automatic light sleep (esp_pm) could lower the 45 mA floor in energy saving
 
 ## Docs
 - https://code.claude.com/docs/en/hooks-guide
